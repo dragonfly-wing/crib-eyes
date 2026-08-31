@@ -1,0 +1,20 @@
+info:
+  name: Feature Extraction
+  type: http
+  seq: 6
+
+http:
+  method: POST
+  url: http://localhost:8000/features/extract
+  body:
+    type: json
+    data: |-
+      {
+      }
+  auth: inherit
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5

@@ -1,0 +1,75 @@
+import json
+import re
+
+import pandas as pd
+import litellm
+
+SYSTEM_PROMPT = (
+    "You are a SOC Logic Engine. Review the technical fields of this security log. "
+    "Ignore missing fields. Focus on: 1) High attempts (>10) for LOGIN_FAIL, "
+    "2) VSS_DELETE events, 3) System accounts (krbtgt, svc_backup) acting abnormally. "
+    "Reply EXACTLY in this format: "
+    "PREDICTION: [True/False] | REASON: [1 sentence explanation]"
+)
+
+_COLS_TO_DROP = {"message", "notes"}
+
+
+def _parse_response(text: str) -> tuple[str, str]:
+    """Extract prediction (True/False) and reason from the LLM response string."""
+    prediction, reason = "False", "" # Default to False
+    
+    # Matches 'True' or 'False' regardless of if the AI adds 'Positive'
+    pred_match = re.search(r"PREDICTION:\s*(True|False)", text, re.IGNORECASE)
+    reason_match = re.search(r"REASON:\s*(.+)", text)
+    
+    if pred_match:
+        # Normalize to exactly "True" or "False"
+        prediction = "True" if "true" in pred_match.group(1).lower() else "False"
+    if reason_match:
+        reason = reason_match.group(1).strip()
+    return prediction, reason
+
+class FalsePositiveEngine:
+    def process_and_generate_csv(
+        self, input_file: str, output_file: str, limit: int = 5
+    ) -> dict:
+        df = pd.read_excel(input_file, engine="openpyxl")
+
+        df["ai_classification"] = ""
+        df["ai_reason"] = ""
+
+        rows_to_process = min(limit, len(df))
+
+        for i in range(rows_to_process):
+            row = df.iloc[i].to_dict()
+            clean_row = {k: v for k, v in row.items() if k not in _COLS_TO_DROP}
+            row_json = json.dumps(clean_row, default=str)
+
+            try:
+                response = litellm.completion(
+                    model="ollama/llama3.2",
+                    api_base="http://localhost:11434",
+                    messages=[
+                        {"role": "system", "content": SYSTEM_PROMPT},
+                        {"role": "user", "content": row_json},
+                    ],
+                    stream=False,
+                    temperature=0,
+                )
+                raw_text = response.choices[0].message.content or ""
+            except Exception as e:
+                raw_text = f"PREDICTION: Error | REASON: {e}"
+
+            prediction, reason = _parse_response(raw_text)
+            df.at[i, "ai_classification"] = prediction
+            df.at[i, "ai_reason"] = reason
+
+        df.to_csv(output_file, index=False)
+
+        return {
+            "status": "success",
+            "generated_file": output_file,
+            "processed_rows": rows_to_process,
+        }
+        
